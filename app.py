@@ -6,25 +6,32 @@ from Bio import SeqIO
 from Bio.Align import PairwiseAligner
 from Bio.SeqUtils.ProtParam import ProteinAnalysis
 
+try:
+    from src.scorer import screen_sequence
+    HAS_SCORER = True
+except Exception:
+    screen_sequence = None
+    HAS_SCORER = False
+
 st.set_page_config(page_title="FoodGuard BioAnalytics", layout="wide")
 st.title("FoodGuard-BioAnalytics: In-Silico Allergen & FSSAI Compliance Screener")
 st.markdown("**Bioinformatics • Food Safety (FSSAI / FAO-WHO Codex) • Data Analytics**")
 
-# Local alignment setup (quick screening, not full BLASTp)
+# Local alignment fallback (quick screening, not full BLASTp)
 aligner = PairwiseAligner()
 aligner.mode = "local"
 aligner.match_score = 2
 aligner.mismatch_score = -1
 
 
-def analyze_protein(seq_record, ref_records):
+def _fallback_analyze_protein(seq_record, ref_records):
     seq_str = str(seq_record.seq).upper()
     clean_seq = "".join(aa for aa in seq_str if aa in "ACDEFGHIKLMNPQRSTVWY")
+    analysed_seq = ProteinAnalysis(clean_seq) if clean_seq else None
 
-    analysed_seq = ProteinAnalysis(clean_seq)
-    mol_weight = round(analysed_seq.molecular_weight() / 1000, 2)
-    isoelectric_pt = round(analysed_seq.isoelectric_point(), 2)
-    gravy = round(analysed_seq.gravy(), 3)
+    mol_weight = round(analysed_seq.molecular_weight() / 1000, 2) if analysed_seq else 0.0
+    isoelectric_pt = round(analysed_seq.isoelectric_point(), 2) if analysed_seq else 0.0
+    gravy = round(analysed_seq.gravy(), 3) if analysed_seq else 0.0
 
     best_match = "None"
     max_identity = 0.0
@@ -63,29 +70,48 @@ def analyze_protein(seq_record, ref_records):
     }
 
 
+def analyze_protein(seq_record, ref_records):
+    if HAS_SCORER and callable(screen_sequence):
+        try:
+            res = screen_sequence(seq_record, ref_records)
+            if isinstance(res, dict) and "Sample_ID" in res:
+                return res
+        except Exception:
+            pass
+    return _fallback_analyze_protein(seq_record, ref_records)
+
+
+@st.cache_data(show_spinner=False)
+def load_records_from_bytes(raw_bytes: bytes):
+    return list(SeqIO.parse(io.StringIO(raw_bytes.decode("utf-8")), "fasta"))
+
+
+@st.cache_data(show_spinner=False)
+def load_records_from_path(path: str):
+    return list(SeqIO.parse(path, "fasta"))
+
+
 st.sidebar.header("1. Upload FASTA Sequences")
 ref_file = st.sidebar.file_uploader("Upload Reference Allergens (.fasta)", type=["fasta", "fa"])
 sample_file = st.sidebar.file_uploader("Upload Test Food Ingredients (.fasta)", type=["fasta", "fa"])
 
 if ref_file and sample_file:
-    ref_records = list(SeqIO.parse(io.StringIO(ref_file.getvalue().decode("utf-8")), "fasta"))
-    sample_records = list(SeqIO.parse(io.StringIO(sample_file.getvalue().decode("utf-8")), "fasta"))
+    ref_records = load_records_from_bytes(ref_file.getvalue())
+    sample_records = load_records_from_bytes(sample_file.getvalue())
 else:
     st.sidebar.info("Using built-in sample datasets. Upload custom .fasta files above to test new sequences.")
-    ref_records = list(SeqIO.parse("data/reference_allergens.fasta", "fasta"))
-    sample_records = list(SeqIO.parse("data/sample_ingredients.fasta", "fasta"))
+    ref_records = load_records_from_path("data/reference_allergens.fasta")
+    sample_records = load_records_from_path("data/sample_ingredients.fasta")
 
 results = [analyze_protein(sample, ref_records) for sample in sample_records]
 df = pd.DataFrame(results)
 
-# Rough counts for quick view
 col1, col2, col3 = st.columns(3)
 col1.metric("Samples", len(df))
 col2.metric("High flags", int(df["Risk_Classification"].str.contains("HIGH RISK").sum()))
 col3.metric("Low / clear", int(df["Risk_Classification"].str.contains("SAFE").sum()))
 
 chart_col1, chart_col2 = st.columns(2)
-
 with chart_col1:
     fig_bar = px.bar(
         df,

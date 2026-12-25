@@ -10,4 +10,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Streamlit App
-        run: curl -fsSL "https://foodguard-bioanalytics.streamlit.app/" > /dev/null
+        run: |
+          curl -s -o /dev/null -w "HTTP Status: %{http_code}\n" "https://foodguard-bioanalytics.streamlit.app/_stcore/health"
